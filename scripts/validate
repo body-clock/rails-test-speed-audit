@@ -1,0 +1,167 @@
+#!/usr/bin/env ruby
+
+require "optparse"
+require "pathname"
+require "yaml"
+
+REPO_ROOT = Pathname.new(__dir__).join("..").realpath
+DEFAULT_SKILL_DIR = REPO_ROOT.join("skills", "rails-test-speed-audit")
+
+EXPECTED_DISPLAY_NAME = "Rails Test Speed Audit"
+EXPECTED_DEFAULT_PROMPT = "Use $rails-test-speed-audit to audit this Rails RSpec codebase for test speed bottlenecks."
+
+PLACEHOLDER_PATTERN = /
+  \b(?:TBD|TODO|REPLACE_ME|PLACEHOLDER)\b
+  | __\w+__
+  | \{\{[^}]+\}\}
+/x.freeze
+
+def fail(message)
+  warn "Validation failed: #{message}"
+  exit 1
+end
+
+def parse_args
+  skill_dir = DEFAULT_SKILL_DIR.to_s
+
+  parser = OptionParser.new do |opts|
+    opts.banner = "Usage: #{File.basename($PROGRAM_NAME)} [--skill-dir PATH]"
+    opts.on("--skill-dir PATH", "Path to the skill directory to validate (default: #{DEFAULT_SKILL_DIR})") do |value|
+      skill_dir = value
+    end
+    opts.on("-h", "--help", "Show help") do
+      puts opts
+      exit 0
+    end
+  end
+
+  parser.parse!(ARGV)
+  { skill_dir: skill_dir }
+end
+
+def resolve_skill_dir(raw_skill_dir)
+  skill_dir = Pathname.new(raw_skill_dir).expand_path
+  skill_dir.realpath
+rescue Errno::ENOENT
+  fail "skill directory does not exist: #{skill_dir}"
+end
+
+def skill_paths(skill_dir)
+  [
+    skill_dir.join("SKILL.md"),
+    skill_dir.join("agents", "openai.yaml"),
+    skill_dir.join("references", "rails-rspec-findings.md"),
+  ]
+end
+
+def relative_display_path(path)
+  path.relative_path_from(REPO_ROOT).to_s
+rescue ArgumentError
+  path.to_s
+end
+
+def read_text(path)
+  File.read(path, encoding: "UTF-8")
+rescue Errno::ENOENT
+  fail "missing required file: #{relative_display_path(path)}"
+rescue ArgumentError, Encoding::InvalidByteSequenceError, Encoding::UndefinedConversionError
+  fail "could not decode file as UTF-8: #{relative_display_path(path)}"
+end
+
+def check_required_files(paths)
+  paths.each do |path|
+    fail "missing required file: #{relative_display_path(path)}" unless path.file?
+  end
+end
+
+def scan_for_placeholders(paths)
+  paths.each do |path|
+    match = read_text(path).match(PLACEHOLDER_PATTERN)
+    next unless match
+
+    fail "placeholder marker still present in #{relative_display_path(path)}: #{match[0].inspect}"
+  end
+end
+
+def extract_yaml_document(markdown_text)
+  lines = markdown_text.lines
+  index = 0
+  index += 1 while index < lines.length && lines[index].strip.empty?
+
+  fail "SKILL.md is missing YAML frontmatter" unless index < lines.length && lines[index].strip == "---"
+
+  start = index + 1
+  index = start
+  while index < lines.length
+    return lines[start...index].join if lines[index].strip == "---"
+    index += 1
+  end
+
+  fail "SKILL.md frontmatter is not terminated"
+end
+
+def validate_skill_frontmatter(skill_file)
+  yaml_text = extract_yaml_document(read_text(skill_file))
+  frontmatter = YAML.safe_load(yaml_text, permitted_classes: [], permitted_symbols: [], aliases: false)
+
+  unless frontmatter.is_a?(Hash)
+    fail "SKILL.md frontmatter must be a mapping"
+  end
+
+  name = frontmatter["name"] || frontmatter[:name]
+  description = frontmatter["description"] || frontmatter[:description]
+
+  fail "unexpected SKILL.md frontmatter name: #{name.inspect}" unless name == "rails-test-speed-audit"
+  fail "SKILL.md frontmatter description is missing or empty" if description.nil? || description.to_s.strip.empty?
+end
+
+def validate_openai_yaml(openai_file)
+  parsed = YAML.safe_load(
+    read_text(openai_file),
+    permitted_classes: [],
+    permitted_symbols: [],
+    aliases: false,
+  )
+
+  unless parsed.is_a?(Hash)
+    fail "openai.yaml must contain a mapping at the top level"
+  end
+
+  keys = parsed.keys.map(&:to_s)
+  unless keys == ["interface"]
+    fail "openai.yaml must contain only a top-level interface mapping, got #{keys.inspect}"
+  end
+
+  interface = parsed["interface"] || parsed[:interface]
+  unless interface.is_a?(Hash)
+    fail "openai.yaml interface must be a mapping"
+  end
+
+  display_name = interface["display_name"] || interface[:display_name]
+  default_prompt = interface["default_prompt"] || interface[:default_prompt]
+  short_description = interface["short_description"] || interface[:short_description]
+
+  fail "openai.yaml interface.display_name is missing or empty" if display_name.nil? || display_name.to_s.strip.empty?
+  fail "openai.yaml interface.default_prompt is missing or empty" if default_prompt.nil? || default_prompt.to_s.strip.empty?
+  fail "openai.yaml interface.short_description is missing or empty" if short_description.nil? || short_description.to_s.strip.empty?
+
+  fail "unexpected openai.yaml display_name: #{display_name.inspect}" unless display_name == EXPECTED_DISPLAY_NAME
+  fail "unexpected openai.yaml default_prompt: #{default_prompt.inspect}" unless default_prompt == EXPECTED_DEFAULT_PROMPT
+end
+
+def validate_reference_file(reference_file)
+  fail "reference file is empty" if read_text(reference_file).strip.empty?
+end
+
+args = parse_args
+skill_dir = resolve_skill_dir(args.fetch(:skill_dir))
+skill_file, openai_file, reference_file = skill_paths(skill_dir)
+required_paths = [skill_file, openai_file, reference_file]
+
+check_required_files(required_paths)
+validate_skill_frontmatter(skill_file)
+validate_openai_yaml(openai_file)
+validate_reference_file(reference_file)
+scan_for_placeholders(required_paths)
+
+puts "Skill is valid!"

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Rails Test Speed Audit"
+  short_description: "Audit Rails RSpec test speed"
+  default_prompt: "Use $rails-test-speed-audit to audit this Rails RSpec codebase for test speed bottlenecks."
